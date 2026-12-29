@@ -1,0 +1,5 @@
+/android-server/out/
+*.h264
+__pycache__/
+*.py[cod]
+.env*
