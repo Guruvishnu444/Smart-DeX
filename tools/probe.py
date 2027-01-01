@@ -83,7 +83,8 @@ def connect():
                 last_error = exc
             else:
                 print(parse_header(raw), flush=True)
-                yield video, control
+                _, _, _, _, width, height, _, display_id, fps, _ = STREAM.unpack(raw)
+                yield video, control, (width, height, display_id, fps)
                 return
         time.sleep(0.15)
     raise TimeoutError(f"No stream header. Start the server first. Last error: {last_error}")
@@ -116,7 +117,7 @@ def capture(video, output, seconds=CAPTURE_SECONDS):
 
 def main():
     target = Path("capture.h264")
-    with forwards(), connect() as (video, control):
+    with forwards(), connect() as (video, control, _):
         package = b"com.android.settings"
         control.sendall(CONTROL.pack(LAUNCH_APP, 0, 1, len(package)) + package)
         with target.open("wb") as output:

@@ -1,12 +1,39 @@
 # Smart-DeX · dex-desktop
 
-Milestone 1 creates an independent Android virtual display, streams its H.264 video to Windows over ADB, and accepts input and app launch commands. It runs under the ADB shell account without root. The Windows probe opens Android Settings and records ten seconds of video. The Android app and Windows client directories are reserved for future milestones.
+Use Android apps in a live Windows window over USB. The no-root Android server creates a separate virtual display and streams H.264 video to a Python client. The Windows client forwards mouse and keyboard input to that display and stays connected until you close it. It shows one Android app at a time.
 
-## Run on Windows 11
+## Start the live desktop
 
-Use a device running Android API 34 or later. Connect it with USB debugging authorized on a trusted PC. Run `adb devices` and check that the intended device is listed as `device`. If several devices are connected, set `ANDROID_SERIAL` in both terminals.
+1. Connect and unlock your Android device (API 34 or later). Authorize USB debugging on a trusted PC. Run `adb devices` to confirm the device is ready. If several devices are present, set `ANDROID_SERIAL` before launching.
+2. **Double-click `start.bat`** or run `.\start.bat` from the project folder in PowerShell. Leave the console open during the session. The launcher checks dependencies, builds and pushes the server, and opens Smart-DeX.
+3. Click an app or type its name and press Enter. Try Calculator first. Click **Apps** to switch to another app. Close the Smart-DeX window to disconnect and release the virtual display.
 
-The build uses JDK 17, Android SDK Platform 35 or newer, SDK Build-Tools, and `adb` on PATH. Set `JAVA17_HOME` if JDK 17 is outside the usual installation folders. The script looks for the SDK under `ANDROID_HOME`, then uses `%LOCALAPPDATA%\Android\Sdk` when that variable is unset. It selects the newest installed eligible platform and Build-Tools. The probe uses Python 3.12 with only the standard library. Use FFplay to inspect the recording.
+The app picker lists launchable packages reported by Android. It uses friendly names for common apps and estimates other names from the package ID. Hover over a tile to see its package. Some apps or device builds restrict secondary displays, remote input, or protected content.
+
+| Action | Control |
+|---|---|
+| Open the app picker | Apps or Ctrl+Space |
+| Search or change page | Type in the app picker, or use the wheel or arrow keys |
+| Back or clear search | Back or Esc |
+| Full screen | F11 |
+| Interact | Click, drag, scroll, type, or press navigation keys |
+| Horizontal scroll | Shift+wheel |
+
+The live client keeps the most recent decoded frame, resizes it in a worker, and reuses a Windows bitmap. A stationary app can stop producing new frames until it changes. Live mode does not save a video. The existing ten-second recording test is independent and cannot receive clicks through a video player.
+
+## Requirements
+
+Use Windows 11, Python 3.12 with Tk and pip, JDK 17, Android SDK Platform 35 or newer, SDK Build-Tools, and `adb` on PATH. Set `JAVA17_HOME` if JDK 17 is outside the usual installation folders. The build uses `ANDROID_HOME`, falling back to `%LOCALAPPDATA%\Android\Sdk` if unset. It selects the newest installed eligible platform and Build-Tools.
+
+On the first launch, missing video dependencies (PyAV and Pillow) are installed from wheels into `windows-client\.deps`. The server and diagnostic probe have no third-party dependencies. To install the Windows dependencies separately, run the following in PowerShell with Python 3.12.
+
+```powershell
+py -3.12 -m pip install --only-binary=:all: --target windows-client\.deps -r windows-client\requirements.txt
+```
+
+## Optional recording test
+
+Close the live window first. Use this test to diagnose video capture, without running the Windows client. FFplay is optional and only used to play the saved file.
 
 From the repository root, run this in the first PowerShell window.
 
@@ -39,7 +66,7 @@ The [wire protocol](docs/PROTOCOL.md) uses big-endian lengths and timestamps. Th
 
 ## Host tests
 
-After compiling the server, run these commands from the repository root in PowerShell with JDK 17 on PATH. The example uses API 36. Change `android-36` to the platform selected by your build if needed.
+After installing the client dependencies and compiling the server, run these commands from the repository root in PowerShell with JDK 17 on PATH. The example uses API 36. Change `android-36` to the platform selected by your build if needed.
 
 ```powershell
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -48,7 +75,7 @@ java -cp "android-server\out\tests;android-server\out\classes;$sdk\platforms\and
 py -3.12 -m unittest discover -s tests -v
 ```
 
-These tests cover protocol decoding, malformed and truncated records, AVC framing, retrying socket pairs, writing payloads, and cleaning up forwards. Device verification still requires a live Android session.
+These tests cover protocol decoding, malformed and truncated records, AVC framing, retrying socket pairs, writing payloads, cleaning up forwards, display-specific focus, pointer mapping, coalesced movement, keyboard packets, and idle frame resizing. Device verification still requires a live Android session.
 
 ## Attribution
 
