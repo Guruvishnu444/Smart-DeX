@@ -9,10 +9,11 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 
 from session import Pictures, check_focus, connect, decode
-from PIL import ImageWin
+from PIL import Image, ImageDraw, ImageFilter, ImageTk, ImageWin
 
 
 LABELS = {
@@ -33,9 +34,10 @@ KEYS = {
     "Home": 122, "End": 123, "Prior": 92, "Next": 93,
 }
 MOUSE = {1: 1, 2: 3, 3: 2}  # Tk numbers the middle button before the right one.
-BG, PANEL, INK, MUTED, ACCENT = "#0c1018", "#18212e", "#eef5fc", "#9baabd", "#60e0c1"
-COLORS = ("#70c4fc", "#bfabff", "#ffb685", "#65e0c1", "#ff9ebc", "#cddf83")
-BAR = 54
+BG, PANEL, CARD_HOVER, INK, MUTED, ACCENT = "#080b12", "#141c2b", "#212e45", "#f0f5fa", "#8b9bb4", "#5eead4"
+SHELF_BG, TRAY_BG, ACTIVE_BG = "#0d131f", "#182234", "#1b3a3f"
+COLORS = ("#60a5fa", "#a78bfa", "#fb923c", "#34d399", "#f472b6", "#facc15")
+BAR = 56
 
 
 def label(package):
@@ -54,11 +56,12 @@ def app_list(packages):
 
 
 def viewport(width, height, source):
-    """Fit inside the window below the toolbar, without stretching the picture."""
+    """Fit inside the window above the bottom shelf, without stretching the picture."""
     sw, sh = source
-    scale = min(width / sw, max(1, height - BAR) / sh)
+    avail_h = max(1, height - BAR)
+    scale = min(width / sw, avail_h / sh)
     w, h = max(1, round(sw * scale)), max(1, round(sh * scale))
-    return (width - w) // 2, BAR + (height - BAR - h) // 2, w, h
+    return (width - w) // 2, (avail_h - h) // 2, w, h
 
 
 def map_point(position, box, source, clamp=False):
@@ -88,6 +91,10 @@ class Desktop:
         self.worker = threading.Thread(target=decode, args=(video, self.pictures, self.errors),
                                        name="dex-decode", daemon=True)
         self.bitmap = None
+        self.wallpaper_size = None
+        self.wallpaper_img = None
+        self.clock_id = None
+        self.last_clock = ""
         self.pending_move = None
         self.repaint_pending = False
         self.show_apps = True
@@ -178,14 +185,18 @@ class Desktop:
             while not self.notices.empty():
                 self.notices.get()
             self.canvas.delete("notice")
-            self.canvas.create_rectangle(0, 0, self.width, BAR, fill="#633327", outline="", tags="notice")
-            self.canvas.create_text(22, BAR // 2, text=notice, fill="white",
-                                    font=("Segoe UI", 11), anchor="w", tags="notice")
+            self.canvas.create_rectangle(0, 0, self.width, 40, fill="#633327", outline="", tags="notice")
+            self.canvas.create_text(22, 20, text=notice, fill="white",
+                                    font=("Segoe UI", 10), anchor="w", tags="notice")
             self.root.after(4000, lambda: self.canvas.delete("notice"))
         if self.pictures.ready and not self.show_apps:
             picture = self.pictures.ready.pop()
             if picture.size == self.box[2:]:
                 self.paint_video(picture)
+        now_clock = time.strftime("%H:%M")
+        if now_clock != self.last_clock and self.clock_id is not None:
+            self.last_clock = now_clock
+            self.canvas.itemconfigure(self.clock_id, text=now_clock)
 
     def paint_video(self, picture):
         # Only the final bitmap transfer runs on Tk's input thread. Reuse one
@@ -222,12 +233,26 @@ class Desktop:
                                           r-d,b, l+d,b, l,b, l,b-d, l,t+d, l,t,
                                           smooth=True, fill=color, outline="")
 
-    def button(self, rect, title, action, selected=False):
+    def button(self, rect, title, action, selected=False, radius=10):
         l, t, r, b = rect
-        color = "#204740" if selected else PANEL
-        bg = self.panel(rect, color)
+        color = ACTIVE_BG if selected else TRAY_BG
+        bg = self.panel(rect, color, radius)
         self.actions.append((rect, bg, color, action, ""))
         self.text((l+r)//2, (t+b)//2, title, 10, ACCENT if selected else INK, True, "center")
+
+    def make_wallpaper(self, w, h):
+        if self.wallpaper_size == (w, h) and self.wallpaper_img is not None:
+            return self.wallpaper_img
+        img = Image.new("RGB", (w, h), "#070b14")
+        draw = ImageDraw.Draw(img)
+        # Soft S25 Ultra / ChromeOS style glowing orbs
+        draw.ellipse((-w // 5, -h // 4, w // 2, h // 2), fill="#133b5c")
+        draw.ellipse((w // 2, h // 4, w + w // 5, h + h // 5), fill="#1e2952")
+        draw.ellipse((w // 4, h // 2, w * 3 // 4, h + h // 3), fill="#114b4f")
+        img = img.filter(ImageFilter.GaussianBlur(radius=max(30, min(w, h) // 10)))
+        self.wallpaper_size = (w, h)
+        self.wallpaper_img = ImageTk.PhotoImage(img)
+        return self.wallpaper_img
 
     def draw(self):
         if self.pending is not None:
@@ -237,44 +262,92 @@ class Desktop:
         self.actions.clear()
         self.hover = None
         self.canvas.delete("all")
-        w = self.width
+        w, h = self.width, self.height
+        shelf_y = h - BAR
         self.canvas.configure(cursor="", bg=BG if self.show_apps else "#050709")
-        self.canvas.create_rectangle(0, 0, w, BAR, outline="", fill="#101822")
-        for i in range(4):
-            x, y = 20 + (i % 2) * 12, 16 + (i // 2) * 12
-            self.panel((x, y, x+9, y+9), ACCENT if i != 2 else "#4b8d9b", 3)
-        self.text(54, 26, "Smart-DeX", 13, INK, True)
-        self.button((174, 9, 262, 45), "Apps", self.open_apps, self.show_apps)
-        self.button((270, 9, 352, 45), "←  Back", self.back)
-        if self.active and w >= 940:
-            self.text(374, 26, self.active[:21], 10, MUTED)
-        self.canvas.create_oval(w-347, 23, w-339, 31, fill=ACCENT, outline="")
-        self.text(w-330, 26, f"Live  ·  {self.model[:17]}", 10, ACCENT)
-        self.button((w-158, 9, w-16, 45), "Windowed   F11" if self.full else "Full screen   F11", self.fullscreen)
+
         if self.show_apps:
             self.pictures.resize(None)
             self.screen.place_forget()
+            wp = self.make_wallpaper(w, max(1, shelf_y))
+            self.canvas.create_image(0, 0, image=wp, anchor="nw")
             self.draw_apps()
         else:
             left, top, width, height = self.box
             self.screen.place(x=left, y=top, width=width, height=height)
             self.pictures.resize((width, height))
 
+        # Bottom ChromeOS / Samsung DeX Shelf
+        self.canvas.create_rectangle(0, shelf_y, w, h, outline="", fill=SHELF_BG)
+        self.canvas.create_line(0, shelf_y, w, shelf_y, fill="#1f2a3d", width=1)
+
+        # Launcher button (9-dot ChromeOS / One UI style)
+        l_rect = (14, shelf_y + 9, 54, h - 9)
+        l_color = ACTIVE_BG if self.show_apps else TRAY_BG
+        l_bg = self.panel(l_rect, l_color, 18)
+        self.actions.append((l_rect, l_bg, l_color, self.open_apps, "Apps Launcher (Ctrl+Space)"))
+        dot_c = ACCENT if self.show_apps else INK
+        for r_i in range(3):
+            for c_i in range(3):
+                dx = 26 + c_i * 7
+                dy = shelf_y + 20 + r_i * 7
+                self.canvas.create_oval(dx, dy, dx + 3, dy + 3, fill=dot_c, outline="")
+
+        # Back & Home navigation pills
+        self.button((64, shelf_y + 10, 134, h - 10), "← Back", self.back, radius=16)
+
+        # Pinned quick-launch / active app indicator on shelf
+        sx = 148
+        pinned = [item for item in self.apps if item[0] in ("Settings", "Chrome", "Files")][:3]
+        for name, pkg in pinned:
+            if sx + 44 > w - 340:
+                break
+            is_active = (not self.show_apps and self.active == name)
+            p_rect = (sx, shelf_y + 10, sx + 38, h - 10)
+            p_color = ACTIVE_BG if is_active else TRAY_BG
+            p_bg = self.panel(p_rect, p_color, 12)
+            self.actions.append((p_rect, p_bg, p_color, partial(self.launch, name, pkg), name))
+            c = COLORS[sum(map(ord, pkg)) % len(COLORS)]
+            self.text(sx + 19, shelf_y + BAR // 2, name[0].upper(), 11, c, True, "center")
+            if is_active:
+                self.canvas.create_rectangle(sx + 12, h - 5, sx + 26, h - 2, fill=ACCENT, outline="")
+            sx += 46
+
+        if self.active and not self.show_apps and w >= 780:
+            self.text(sx + 8, shelf_y + BAR // 2, f"●  {self.active[:22]}", 10, ACCENT)
+
+        # Right System Tray Pill (Live status, model, clock, fullscreen)
+        tray_w = 310 if w >= 720 else 210
+        tray_l = w - tray_w - 14
+        self.panel((tray_l, shelf_y + 9, w - 14, h - 9), TRAY_BG, 18)
+        self.canvas.create_oval(tray_l + 14, shelf_y + 24, tray_l + 22, shelf_y + 32, fill=ACCENT, outline="")
+        if w >= 720:
+            self.text(tray_l + 30, shelf_y + BAR // 2, f"{self.model[:14]}", 10, INK)
+        self.last_clock = time.strftime("%H:%M")
+        self.clock_id = self.canvas.create_text(w - 124, shelf_y + BAR // 2, text=self.last_clock,
+                                                fill=INK, anchor="center", font=("Segoe UI", 10, "bold"))
+        self.button((w - 94, shelf_y + 12, w - 20, h - 12),
+                    "Exit" if self.full else "Full F11", self.fullscreen, self.full, radius=14)
+
     def draw_apps(self):
-        w, h = self.width, self.height
-        area = min(w - 88, 1230)
+        w, h = self.width, self.height - BAR
+        area = min(w - 88, 1200)
         left = (w - area) // 2
         right = left + area
-        y = BAR + 54
-        self.text(left, y, "Your apps", 22, INK, True)
-        self.panel((right-315, y-22, right, y+22), PANEL)
-        self.canvas.create_oval(right-296, y-7, right-284, y+5, outline=MUTED, width=2)
-        self.canvas.create_line(right-285, y+4, right-280, y+9, fill=MUTED, width=2)
-        self.text(right-266, y, self.search[-25:] or "Type to find an app", 11, INK if self.search else MUTED)
-        top = y + 50
-        cols = max(3, area // 202)
-        rows = max(2, (h - top - 80) // 90)
-        step = min(114, (h - top - 80) // rows)
+
+        # Centered ChromeOS / One UI pill search bar
+        sw = min(520, area)
+        sl = (w - sw) // 2
+        sy = 44
+        self.panel((sl, sy - 22, sl + sw, sy + 22), PANEL, 22)
+        self.canvas.create_oval(sl + 18, sy - 6, sl + 30, sy + 6, outline=ACCENT if self.search else MUTED, width=2)
+        self.canvas.create_line(sl + 29, sy + 5, sl + 34, sy + 10, fill=ACCENT if self.search else MUTED, width=2)
+        self.text(sl + 46, sy, self.search[-34:] or "Search apps on your phone...", 11, INK if self.search else MUTED)
+
+        top = sy + 48
+        cols = max(4, area // 170)
+        rows = max(2, (h - top - 64) // 104)
+        step = min(116, (h - top - 64) // rows)
         capacity = cols * rows
         matched = [(n, p) for n, p in self.apps if self.search.casefold() in (n + " " + p).casefold()]
         self.pages = max(1, math.ceil(len(matched) / capacity))
@@ -282,27 +355,29 @@ class Desktop:
         current = matched[self.page*capacity:(self.page+1)*capacity]
         self.first = current[0] if current else None
         if not current:
-            self.text(left, top+40, "No matching apps. Press Esc to clear the search.", 12, MUTED)
+            self.text(w // 2, top + 48, "No matching apps. Press Esc to clear.", 12, MUTED, anchor="center")
         for i, (name, package) in enumerate(current):
             row, col = divmod(i, cols)
             x = left + col * area // cols
             y = top + row * step
-            end = left + (col+1) * area // cols - 10
-            rect = (x, y, end, y+step-10)
-            bg = self.panel(rect, PANEL, 13)
+            end = left + (col+1) * area // cols - 12
+            rect = (x, y, end, y + step - 12)
+            bg = self.panel(rect, PANEL, 16)
             self.actions.append((rect, bg, PANEL, partial(self.launch, name, package), package))
-            mid = y + (step-10)//2
+            cx = (x + end) // 2
+            cy = y + (step - 12) // 2 - 12
             color = COLORS[sum(map(ord, package)) % len(COLORS)]
-            self.panel((x+14, mid-20, x+54, mid+20), color, 12)
+            # One UI squircle icon
+            self.panel((cx - 22, cy - 22, cx + 22, cy + 22), color, 14)
             initials = "".join(part[0] for part in name.split()[:2]) or "?"
-            self.text(x+34, mid, initials.upper(), 12, BG, True, "center")
-            length = max(9, (end-x-73)//9)
-            self.text(x+66, mid, name if len(name)<=length else name[:length-1]+"…", 10, INK, True)
-        self.hint = self.canvas.create_text(left, h-43, anchor="w", text=self.default_hint(),
-                                            fill=MUTED, font=("Segoe UI", 10))
-        self.button((right-156, h-61, right-113, h-25), "←", lambda: self.turn(-1))
-        self.text(right-78, h-43, f"{self.page+1} / {self.pages}", 10, MUTED, anchor="center")
-        self.button((right-43, h-61, right, h-25), "→", lambda: self.turn(1))
+            self.text(cx, cy, initials.upper(), 13, BG, True, "center")
+            length = max(10, (end - x - 16) // 8)
+            self.text(cx, cy + 34, name if len(name) <= length else name[:length-1] + "…", 10, INK, True, "center")
+        self.hint = self.canvas.create_text(left, h - 28, anchor="w", text=self.default_hint(),
+                                            fill=MUTED, font=("Segoe UI", 9))
+        self.button((right - 144, h - 44, right - 104, h - 12), "←", lambda: self.turn(-1), radius=14)
+        self.text(right - 72, h - 28, f"{self.page + 1} / {self.pages}", 10, MUTED, anchor="center")
+        self.button((right - 40, h - 44, right, h - 12), "→", lambda: self.turn(1), radius=14)
 
     def default_hint(self):
         return f"{len(self.apps)} apps   ·   Scroll for more   ·   Ctrl+Space opens Apps"
@@ -322,7 +397,7 @@ class Desktop:
         self.hover = item
         self.canvas.configure(cursor="hand2" if item else "")
         if item:
-            self.canvas.itemconfigure(item[1], fill="#293b50")
+            self.canvas.itemconfigure(item[1], fill=CARD_HOVER)
         if self.show_apps and hasattr(self, "hint"):
             self.canvas.itemconfigure(self.hint, text=item[4][:55] if item and item[4] else self.default_hint())
 

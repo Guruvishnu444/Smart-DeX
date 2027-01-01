@@ -198,7 +198,7 @@ class Pictures:
                     continue
                 w, h = size
                 rgb = scaler.reformat(frame, width=w, height=h, format="rgb24",
-                                       interpolation="FAST_BILINEAR", threads=4)
+                                       interpolation="BILINEAR", threads=4)
                 plane = rgb.planes[0]
                 # Respect the row stride at non-aligned window widths.
                 image = Image.frombytes("RGB", size, plane, "raw", "RGB", plane.line_size, 1)

@@ -21,7 +21,7 @@ public final class Main {
         int height = 1080;
         int dpi = 180;
         int fps = 60;
-        int bitrate = 8_000_000;
+        int bitrate = 16_000_000;
 
         Options(String[] args) {
             for (String arg : args) {
